@@ -1,0 +1,6 @@
+---
+# blackwall logs in as root and a stock Proxmox has no sudo, so there is no
+# become credential to hold. Ansible resolves ansible_become_password for every
+# task, escalating or not, so the group_vars/all mapping onto vault_become_pass
+# would fail each task here. An explicit empty value overrides it.
+ansible_become_password: ""

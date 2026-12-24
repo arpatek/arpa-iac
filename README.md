@@ -32,14 +32,14 @@ claim testable.
 ```
 arpa-iac/
 ├── ansible.cfg              # run from the repo root
-├── inventories/homelab.ini  # every lab host, grouped
-├── group_vars/
-│   └── all/
-│       ├── vars.yml         # plaintext — maps names onto vault_* vars
-│       └── vault.yml        # ansible-vault encrypted
-├── host_vars/<host>/        # per-host overrides
+├── inventories/
+│   ├── homelab.ini          # every live lab host, grouped
+│   ├── group_vars/
+│   │   ├── all/vars.yml     # plaintext — maps names onto vault_* vars
+│   │   └── <group>/vault.yml  # become credential for that group
+│   └── host_vars/<host>/    # per-host vault.yml or plaintext overrides
 ├── roles/<role>/            # tasks, handlers, templates, defaults
-└── playbooks/               # site.yml and per-component plays
+└── playbooks/               # per-component plays; site.yml once the baseline roles land
 ```
 
 Host names match the [`portal-22`](https://codeberg.org/arpatek/portal-22) aliases in
@@ -51,7 +51,7 @@ Host names match the [`portal-22`](https://codeberg.org/arpatek/portal-22) alias
 
 ```bash
 ansible-inventory --graph                    # verify groups resolve
-ansible practice -m ping --ask-vault-pass    # reachability
+ansible practice -m ping                    # reachability; vault password via the helper
 ansible-playbook playbooks/site.yml --check --diff --limit practice
 ```
 
@@ -71,7 +71,17 @@ underneath you without touching anything.
 
 ## Host notes
 
-- **`hal`** has no `python3` and uses `doas` — needs a `raw` bootstrap before any module works.
-- **`mikoshi`** is the FreeIPA server. It joins the inventory for reachability and gets roles
-  last; a careless play against an IPA server does real damage.
-- **`glados` / `tars`** sit on darwin's UTM shared network and are reachable only from darwin.
+- **`glados` / `wopr`** sit on darwin's UTM shared network and are reachable only from darwin.
+- **`blackwall`** logs in as `root` and has no `sudo`. `host_vars/blackwall/vars.yml` sets an
+  empty become password, because Ansible resolves it for every task and would otherwise fail.
+- **`netrunner`** still logs in as the IPA account `arpatek`, from SSSD's cache. The IPA server
+  is gone, so moving it to local `sysadmin` is pending a vault entry for that account.
+
+## Playbooks
+
+| Playbook | What it does |
+| --- | --- |
+| `nas-backup.yml` | Nightly `tank` snapshots: `nasbackup` on netrunner, the pull key and job on edgerunner, `smb.conf` from home.arpa |
+| `pve-stor.yml` | `pve` Samba account on edgerunner and `stor` CIFS ISO storage on blackwall; a re-run rotates the password on both |
+
+`nas-backup.yml` reads its files from `~/Git/home.arpa`, so that clone has to be current.
