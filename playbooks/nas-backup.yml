@@ -1,0 +1,110 @@
+---
+# Deploys the tank snapshot pull (edgerunner pulls from netrunner). Idempotent:
+# re-run after changing KEEP_DIRS, the units or smb.conf.edgerunner in home.arpa.
+# Run from ~/Git/arpa-iac so ansible.cfg and the vault apply.
+
+- name: Backup key on edgerunner
+  hosts: edgerunner
+  become: true
+  tasks:
+    - name: Generate the pull key
+      ansible.builtin.command:
+        cmd: ssh-keygen -q -t ed25519 -N '' -C 'root@edgerunner tank-backup' -f /root/.ssh/tank-backup
+        creates: /root/.ssh/tank-backup
+    - name: Read the public half
+      ansible.builtin.slurp:
+        src: /root/.ssh/tank-backup.pub
+      register: backup_pub
+
+- name: Read-only rsync account on netrunner
+  hosts: netrunner
+  become: true
+  vars:
+    pubkey: "{{ hostvars['edgerunner'].backup_pub.content | b64decode | trim }}"
+  tasks:
+    - name: nasbackup system user, reads tank through group nas
+      ansible.builtin.user:
+        name: nasbackup
+        system: true
+        groups: nas
+        append: true
+        shell: /bin/sh
+        home: /var/lib/nasbackup
+        create_home: true
+        password: "!"
+    - name: .ssh directory
+      ansible.builtin.file:
+        path: /var/lib/nasbackup/.ssh
+        state: directory
+        owner: nasbackup
+        group: nasbackup
+        mode: "0700"
+    - name: Key locked to read-only rsync of /srv/nas, from edgerunner only
+      ansible.builtin.copy:
+        dest: /var/lib/nasbackup/.ssh/authorized_keys
+        content: |
+          command="/usr/bin/rrsync -ro /srv/nas/",restrict,from="10.33.111.142" {{ pubkey }}
+        owner: nasbackup
+        group: nasbackup
+        mode: "0600"
+    - name: Read netrunner's ed25519 host key for pinning
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      register: host_pub
+
+- name: Snapshot job on edgerunner
+  hosts: edgerunner
+  become: true
+  vars:
+    src: "{{ lookup('env', 'HOME') }}/Git/home.arpa/nas"
+    netrunner_hostkey: "{{ hostvars['netrunner'].host_pub.content | b64decode | split(' ') }}"
+  tasks:
+    - name: Pin netrunner's host key for root
+      ansible.builtin.known_hosts:
+        path: /root/.ssh/known_hosts
+        name: 10.33.111.141
+        key: "10.33.111.141 {{ netrunner_hostkey[0] }} {{ netrunner_hostkey[1] }}"
+        hash_host: true
+    - name: Snapshot root, root-only
+      ansible.builtin.file:
+        path: /srv/shares/nas/.snapshots
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+    - name: Script
+      ansible.builtin.copy:
+        src: "{{ src }}/backup/tank-snapshot.sh"
+        dest: /usr/local/bin/tank-snapshot.sh
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Units
+      ansible.builtin.copy:
+        src: "{{ src }}/backup/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [tank-snapshot.service, tank-snapshot.timer]
+    - name: smb.conf from home.arpa (snapshot veto, pve on stor, 80-char dividers)
+      ansible.builtin.copy:
+        src: "{{ src }}/samba/smb.conf.edgerunner"
+        dest: /etc/samba/smb.conf
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: testparm -s %s
+      register: smbconf
+    - name: Reload Samba
+      ansible.builtin.systemd_service:
+        name: smbd
+        state: reloaded
+      when: smbconf.changed
+    - name: Enable the nightly timer
+      ansible.builtin.systemd_service:
+        name: tank-snapshot.timer
+        enabled: true
+        state: started
+        daemon_reload: true

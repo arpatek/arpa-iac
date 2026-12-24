@@ -1,0 +1,50 @@
+---
+# blackwall's own SMB account on edgerunner, then `stor` as CIFS ISO storage on
+# blackwall. The password is generated here and never printed. A re-run rotates
+# it: Samba gets the new one, and blackwall's storage is updated to match.
+# Run from ~/Git/arpa-iac so ansible.cfg and the vault apply.
+
+- name: pve SMB account on edgerunner
+  hosts: edgerunner
+  become: true
+  tasks:
+    - name: Generate the password once
+      ansible.builtin.set_fact:
+        pve_pw: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+      no_log: true
+    - name: pve system user, no shell, no home, not in group nas
+      ansible.builtin.user:
+        name: pve
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+        home: /nonexistent
+        password: "!"
+    - name: Samba password for pve
+      ansible.builtin.shell:
+        cmd: printf '%s\n%s\n' "$PW" "$PW" | smbpasswd -s -a pve && smbpasswd -e pve
+      environment:
+        PW: "{{ pve_pw }}"
+      no_log: true
+      changed_when: true
+
+- name: stor as ISO storage on blackwall
+  hosts: blackwall
+  vars:
+    ansible_user: root
+    pve_pw: "{{ hostvars['edgerunner'].pve_pw }}"
+  tasks:
+    - name: Add CIFS storage, or set its new password if it exists (ISOs from stor/x86_64)
+      ansible.builtin.shell:
+        cmd: >-
+          if pvesh get /storage/stor >/dev/null 2>&1; then
+          pvesm set stor --password "$PW";
+          else
+          pvesm add cifs stor --server 10.33.111.142 --share stor
+          --username pve --password "$PW" --smbversion 3.11
+          --content iso --content-dirs iso=x86_64 --create-subdirs 0;
+          fi
+      environment:
+        PW: "{{ pve_pw }}"
+      no_log: true
+      changed_when: true
